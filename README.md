@@ -39,7 +39,7 @@ User → Streamlit Chat UI → LangGraph create_react_agent (ReAct)
                          │  get_db_schema            │
                          │  calculator (numexpr)     │
                          └───────────────────────────┘
-                         LLM: Groq llama-3.3-70b-versatile
+                         LLM: Groq openai/gpt-oss-120b (GROQ_MODEL)
 ```
 
 `agent.py` builds the agent with LangGraph `create_react_agent` and a `MemorySaver` checkpointer (one thread id per conversation). LangChain supplies the tools and the Groq chat model.
@@ -73,7 +73,7 @@ cp .env.example .env
 # Edit .env and set GROQ_API_KEY
 ```
 
-`agent.py` loads `.env` with `python-dotenv` and passes `GROQ_API_KEY` to `ChatGroq`. That is the only key the app reads.
+`agent.py` loads `.env` with `python-dotenv` and passes `GROQ_API_KEY` to `ChatGroq`. `GROQ_MODEL` is optional. When it is unset, the model is `openai/gpt-oss-120b`.
 
 ### 5. Seed the database
 ```bash
@@ -105,7 +105,9 @@ workforce-ai-agent/
 │   └── formatting.py   # Result formatting helpers
 ├── .streamlit/
 │   └── config.toml     # Streamlit theme and local port
-├── .env.example        # GROQ_API_KEY placeholder
+├── .env.example        # GROQ_API_KEY and GROQ_MODEL placeholders
+├── tests/
+│   └── test_groq_model.py  # offline check that GROQ_MODEL is read
 ├── requirements.txt
 ├── .gitignore
 └── Dockerfile          # HuggingFace Spaces (port 7860)
@@ -119,7 +121,7 @@ workforce-ai-agent/
 |-------|-----------|
 | UI | Streamlit |
 | Agent | LangGraph `create_react_agent` with LangChain tools |
-| LLM | Groq `llama-3.3-70b-versatile` |
+| LLM | Groq `openai/gpt-oss-120b` (`GROQ_MODEL` overrides it) |
 | Web search | DuckDuckGo (no API key) |
 | Database | SQLite, 200 Faker-generated employees |
 | Calculator | numexpr |
