@@ -7,11 +7,12 @@ sdk: docker
 app_file: app.py
 pinned: false
 ---
+
 # 🤖 Workforce AI Agent
 
-An intelligent ReAct agent that reasons over multiple steps to answer complex workforce questions using a local SQLite database, live web search, and a calculator.
+A ReAct agent that answers workforce questions over a local SQLite database, DuckDuckGo web search, and a calculator.
 
-Built with **Python · LangChain · SQLite · DuckDuckGo · Streamlit · HuggingFace Spaces**.
+Built with **Python · LangChain · LangGraph · Groq · SQLite · DuckDuckGo · Streamlit · HuggingFace Spaces**.
 
 ---
 
@@ -19,25 +20,31 @@ Built with **Python · LangChain · SQLite · DuckDuckGo · Streamlit · Hugging
 
 > "How many contractors in the Engineering department earn above $80k, and what percentage is that of total headcount?"
 
-The agent will:
-1. Query the local SQLite workforce database for contractors in Engineering above $80k
-2. Query total headcount
-3. Calculate the percentage
-4. Return a complete, reasoned answer with a full chain-of-thought trace
+The agent can:
+1. Query the local SQLite workforce database
+2. Read the `employees` schema when it needs the column names
+3. Use the calculator for the percentage
+4. Return an answer, with the tool trace for that turn shown in the chat UI
 
 ---
 
 ## 🏗️ Architecture
 
 ```
-User → Streamlit Chat UI → LangChain AgentExecutor (ReAct loop)
+User → Streamlit Chat UI → LangGraph create_react_agent (ReAct)
                                     ↕
-                         ┌──────────────────────┐
-                         │  Tool 1: DuckDuckGo   │ ← web search
-                         │  Tool 2: SQL Query    │ ← workforce.db
-                         │  Tool 3: Calculator   │ ← math
-                         └──────────────────────┘
+                         ┌───────────────────────────┐
+                         │  web_search (DuckDuckGo)  │
+                         │  sql_query (workforce.db) │
+                         │  get_db_schema            │
+                         │  calculator (numexpr)     │
+                         └───────────────────────────┘
+                         LLM: Groq openai/gpt-oss-120b (GROQ_MODEL)
 ```
+
+`agent.py` builds the agent with LangGraph `create_react_agent` and a `MemorySaver` checkpointer (one thread id per conversation). LangChain supplies the tools and the Groq chat model.
+
+The sidebar toggle can turn web search off. That mode keeps `sql_query`, `get_db_schema`, and `calculator`.
 
 ---
 
@@ -63,13 +70,17 @@ pip install -r requirements.txt
 ### 4. Set up environment variables
 ```bash
 cp .env.example .env
-# Edit .env and add your OPENAI_API_KEY
+# Edit .env and set GROQ_API_KEY
 ```
+
+`agent.py` loads `.env` with `python-dotenv` and passes `GROQ_API_KEY` to `ChatGroq`. `GROQ_MODEL` is optional. When it is unset, the model is `openai/gpt-oss-120b`.
 
 ### 5. Seed the database
 ```bash
 python seed_db.py
 ```
+
+This writes `workforce.db`: 200 synthetic employees from Faker (fixed seed). It is not real workforce data. A copy of the database is already in the repo; run the script again to regenerate it.
 
 ### 6. Run the app
 ```bash
@@ -85,18 +96,21 @@ Open [http://localhost:8501](http://localhost:8501) in your browser.
 ```
 workforce-ai-agent/
 ├── app.py              # Streamlit chat UI
-├── agent.py            # LangChain AgentExecutor setup
-├── tools.py            # 3 tool definitions (search, SQL, calculator)
-├── seed_db.py          # Script to generate workforce.db
-├── workforce.db        # SQLite database (200 fake employees)
+├── agent.py            # LangGraph ReAct agent (Groq)
+├── tools.py            # web search, SQL, schema, calculator
+├── seed_db.py          # Faker script that writes workforce.db
+├── workforce.db        # SQLite database (200 Faker-generated employees)
 ├── utils/
 │   ├── db_utils.py     # Database connection helper
 │   └── formatting.py   # Result formatting helpers
 ├── .streamlit/
-│   └── config.toml     # Streamlit theme settings
+│   └── config.toml     # Streamlit theme and local port
+├── .env.example        # GROQ_API_KEY and GROQ_MODEL placeholders
+├── tests/
+│   └── test_groq_model.py  # offline check that GROQ_MODEL is read
 ├── requirements.txt
 ├── .gitignore
-└── Dockerfile          # For HuggingFace Spaces deployment
+└── Dockerfile          # HuggingFace Spaces (port 7860)
 ```
 
 ---
@@ -106,11 +120,18 @@ workforce-ai-agent/
 | Layer | Technology |
 |-------|-----------|
 | UI | Streamlit |
-| Agent framework | LangChain (LCEL, AgentExecutor) |
-| LLM | OpenAI gpt-3.5-turbo |
-| Web search | DuckDuckGo (free, no API key) |
-| Database | SQLite (built into Python) |
+| Agent | LangGraph `create_react_agent` with LangChain tools |
+| LLM | Groq `openai/gpt-oss-120b` (`GROQ_MODEL` overrides it) |
+| Web search | DuckDuckGo (no API key) |
+| Database | SQLite, 200 Faker-generated employees |
+| Calculator | numexpr |
 | Deployment | HuggingFace Spaces (Docker) |
+
+`employees` columns: `id`, `name`, `department`, `role`, `employment_type`, `salary`, `location`, `years_experience`, `hire_date`, `performance_rating`.
+
+`employment_type` is `full-time` or `contractor`. `performance_rating` is `Exceeds Expectations`, `Meets Expectations`, `Below Expectations`, or `Outstanding`. Departments in the seed script: Engineering, Finance, Human Resources, Sales, Marketing, Operations, Legal, IT.
+
+`sql_query` blocks `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, and `CREATE`.
 
 ---
 
