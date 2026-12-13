@@ -8,6 +8,17 @@ from tools import tools, web_search, sql_query, get_db_schema, calculator
 
 load_dotenv()
 
+# Groq shut down llama-3.3-70b-versatile on 2026-08-16.
+# openai/gpt-oss-120b is the replacement that still supports tool calling.
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
+def get_groq_model() -> str:
+    """Model id sent to Groq. Set GROQ_MODEL to override the default."""
+    configured = os.getenv("GROQ_MODEL", "").strip()
+    return configured or DEFAULT_GROQ_MODEL
+
+
 # Tools without web search — used when web search mode is off
 db_only_tools = [sql_query, get_db_schema, calculator]
 
@@ -17,7 +28,7 @@ all_tools = tools
 
 def create_agent(web_search_enabled: bool = True):
     llm = ChatGroq(
-        model="llama-3.3-70b-versatile",
+        model=get_groq_model(),
         temperature=0,
         groq_api_key=os.getenv("GROQ_API_KEY"),
     )
