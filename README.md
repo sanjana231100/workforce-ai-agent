@@ -38,10 +38,14 @@ streamlit run app.py                         python agent.py
                  v                           v
             ChatGroq                     tools.py
             GROQ_API_KEY                   |
-            model from GROQ_MODEL,         +-- schema validation
-            else openai/gpt-oss-120b       +-- timeout, retry, fallback
-            temperature 0                   +-- traces
-                                            +-- web_search circuit breaker
+            model from GROQ_MODEL,         +-- reliability layer
+            else openai/gpt-oss-120b       |     schema validation, timeout,
+            temperature 0                   |     retry, fallback, traces
+                                            +-- web_search       DuckDuckGoSearchRun
+                                            |                    circuit breaker
+                                            +-- sql_query        utils/db_utils.run_query
+                                            +-- get_db_schema    utils/db_utils.get_schema
+                                            +-- calculator       numexpr
                                                        |
                                                        v
                                                  workforce.db
@@ -174,7 +178,7 @@ Live scoring needs a real `GROQ_API_KEY`:
 python -m evals.run_eval
 ```
 
-That live eval has not been run in this change. There was no `GROQ_API_KEY` in the environment, so there is no measured agent accuracy to report.
+The live eval hasn't been run yet, so no agent accuracy is reported.
 
 Offline smoke mode uses a scripted model so CI can check that the harness and scoring run:
 
@@ -182,7 +186,7 @@ Offline smoke mode uses a scripted model so CI can check that the harness and sc
 python -m evals.run_eval --smoke
 ```
 
-Smoke mode printed `tasks: 25`, `task_completion_rate: 1.0`, and `tool_call_accuracy: 1.0`. Those figures only show that the scripted harness path works. They are not the agent's accuracy.
+Smoke mode checks that the harness and scoring run.
 
 ## Tests
 
