@@ -4,7 +4,8 @@ from langchain_groq import ChatGroq
 from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
-from tools import tools, web_search, sql_query, get_db_schema, calculator
+from tools import db_only_tools, tools
+from reliability.tracing import attach_token_usage, set_recorder, TraceRecorder
 
 load_dotenv()
 
@@ -19,15 +20,12 @@ def get_groq_model() -> str:
     return configured or DEFAULT_GROQ_MODEL
 
 
-# Tools without web search — used when web search mode is off
-db_only_tools = [sql_query, get_db_schema, calculator]
-
 # All tools including web search
 all_tools = tools
 
 
-def create_agent(web_search_enabled: bool = True):
-    llm = ChatGroq(
+def create_agent(web_search_enabled: bool = True, model=None):
+    llm = model or ChatGroq(
         model=get_groq_model(),
         temperature=0,
         groq_api_key=os.getenv("GROQ_API_KEY"),
@@ -53,6 +51,8 @@ def run_agent(agent, question: str, thread_id: str = "default") -> dict:
     thread_id groups messages into a conversation — same thread_id = shared memory.
     """
     config = {"configurable": {"thread_id": thread_id}}
+    recorder = TraceRecorder()
+    set_recorder(recorder)
 
     result = agent.invoke(
         {"messages": [HumanMessage(content=question)]},
@@ -66,11 +66,13 @@ def run_agent(agent, question: str, thread_id: str = "default") -> dict:
         msg for msg in result["messages"]
         if not isinstance(msg, (HumanMessage, AIMessage))
     ]
+    traces = attach_token_usage(recorder.snapshot(), result["messages"])
 
     return {
         "output": final_answer,
         "intermediate_steps": intermediate_steps,
         "all_messages": result["messages"],
+        "traces": traces,
     }
 
 
@@ -91,6 +93,15 @@ if __name__ == "__main__":
 
         for msg in result["intermediate_steps"]:
             print(f"[{msg.__class__.__name__}] {str(msg.content)[:200]}")
+
+        if result["traces"]:
+            print("Traces:")
+            for step in result["traces"]:
+                print(
+                    f"  {step['tool_name']} status={step['status']} "
+                    f"latency_ms={step['latency_ms']} retries={step['retry_count']} "
+                    f"token_usage={step['token_usage']}"
+                )
 
         print(f"\nFinal Answer: {result['output']}")
         print("-" * 60)

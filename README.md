@@ -38,9 +38,13 @@ streamlit run app.py                         python agent.py
                  v                           v
             ChatGroq                     tools.py
             GROQ_API_KEY                   |
-            model from GROQ_MODEL,         +-- web_search       DuckDuckGoSearchRun
-            else openai/gpt-oss-120b       +-- sql_query        utils/db_utils.run_query
-            temperature 0                   +-- get_db_schema    utils/db_utils.get_schema
+            model from GROQ_MODEL,         +-- reliability layer
+            else openai/gpt-oss-120b       |     schema validation, timeout,
+            temperature 0                   |     retry, fallback, traces
+                                            +-- web_search       DuckDuckGoSearchRun
+                                            |                    circuit breaker
+                                            +-- sql_query        utils/db_utils.run_query
+                                            +-- get_db_schema    utils/db_utils.get_schema
                                             +-- calculator       numexpr
                                                        |
                                                        v
@@ -142,15 +146,73 @@ docker build -t workforce-ai-agent .
 docker run --rm -p 7860:7860 -e GROQ_API_KEY=your-key workforce-ai-agent
 ```
 
+## Reliability
+
+Each tool call goes through a strict Pydantic schema. Extra fields, missing fields, and wrong types return `Invalid tool input: ...` instead of raising out of the run. The same wrappers apply a timeout, retry transient failures with backoff, and return a fallback string when retries are exhausted. `web_search` also has a circuit breaker: after 3 consecutive failures it stays open for 30 seconds and returns the search fallback without calling DuckDuckGo.
+
+The four tools only read data. SQL writes are already rejected, the schema lookup is read-only, the calculator has no side effects, and web search does not change local state. Retries therefore do not need idempotency keys.
+
+`run_agent` now also returns `traces`, one object per tool call:
+
+```json
+{
+  "tool_name": "sql_query",
+  "latency_ms": 1.0,
+  "status": "ok",
+  "retry_count": 0,
+  "token_usage": "missing"
+}
+```
+
+That sample was recorded locally by calling `sql_query` with `SELECT COUNT(*) FROM employees`. No model was involved, so token usage is `missing`. When Groq reports usage on the preceding `AIMessage`, the same field holds `input_tokens`, `output_tokens`, and `total_tokens`. Trace records do not include API keys.
+
+A second local call, `calculator` with `64 / 200 * 100`, returned `32.0` and a trace with `latency_ms` 1.09, `status` `ok`, `retry_count` 0, and `token_usage` `missing`.
+
+### Trajectory eval
+
+`evals/tasks.py` has 25 tasks. Each expected answer is computed from the committed `workforce.db` at load time. The harness scores task-completion rate (the expected value appears in the final answer) and tool-call accuracy (every expected tool name appears in the recorded traces).
+
+Live scoring needs a real `GROQ_API_KEY`:
+
+```bash
+python -m evals.run_eval
+```
+
+The live eval hasn't been run yet, so no agent accuracy is reported.
+
+Offline smoke mode uses a scripted model so CI can check that the harness and scoring run:
+
+```bash
+python -m evals.run_eval --smoke
+```
+
+Smoke mode checks that the harness and scoring run.
+
 ## Tests
 
 ```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest -q
 python -m unittest discover -s tests -v
 ```
 
-`tests/test_groq_model.py` checks the default model id, a `GROQ_MODEL` override, and that `create_agent` passes the override into `ChatGroq`. The test patches `ChatGroq`, `create_react_agent`, and `MemorySaver`, so it does not call Groq.
+Local `pytest -q` result: 27 passed. `ruff check .` reported no issues.
 
-The repo has no pytest config, no linter config, and no `.github/workflows` directory.
+The suite is offline and does not need API keys or network access. It covers:
+
+- schema rejection of bad types, empty strings, missing fields, and extra fields
+- successful SQL still returning the database count
+- trace fields for tool name, latency, status, retry count, and missing token usage
+- copying model usage onto tool traces when the model reports it
+- redaction of secret values, while leaving `token_usage` intact
+- timeouts, retries, retry exhaustion, fallbacks, and skipped retries for non-transient SQL errors
+- circuit breaker open, half-open recovery, and fail-fast web search
+- eval task count, database-derived answers, scoring helpers, and smoke-mode harness execution
+
+`tests/test_groq_model.py` still checks the default model id, a `GROQ_MODEL` override, and that `create_agent` passes the override into `ChatGroq`. That test patches `ChatGroq`, `create_react_agent`, and `MemorySaver`, so it does not call Groq.
+
+GitHub Actions runs ruff and pytest on Python 3.11, then the eval smoke command.
 
 ## Layout
 
@@ -158,18 +220,23 @@ The repo has no pytest config, no linter config, and no `.github/workflows` dire
 app.py                 Streamlit UI
 agent.py               ChatGroq, create_react_agent, MemorySaver, CLI
 tools.py               web_search, sql_query, get_db_schema, calculator
+reliability/           schemas, retries, traces, circuit breaker
+evals/                 trajectory tasks, scoring, smoke and live runners
 utils/db_utils.py      SQLite path, run_query, get_schema
 utils/formatting.py    currency, percent, and truncate helpers (nothing imports them)
 seed_db.py             builds workforce.db
 workforce.db           committed synthetic database
-tests/test_groq_model.py
-requirements.txt
+tests/                 pytest coverage for reliability and the eval harness
+requirements.txt       pinned runtime dependencies
+requirements-dev.txt   pytest and ruff
+pyproject.toml         ruff and pytest config
 .env.example           GROQ_API_KEY, GROQ_MODEL
 .streamlit/config.toml dark theme, port 8501, headless, usage stats off
+.github/workflows/ci.yml
 Dockerfile             Hugging Face Spaces, port 7860
 ```
 
-`requirements.txt` installs `langchain`, `langchain-core`, `langchain-community`, `langchain-groq`, `langgraph`, `langchain-openai`, `ddgs`, `numexpr`, `faker`, `streamlit`, and `python-dotenv`. Repo code imports `langchain`, `langchain_core`, `langchain_community`, `langchain_groq`, `langgraph`, `numexpr`, `faker`, `streamlit`, and `dotenv`. Nothing in the repo imports `langchain_openai` or `ddgs`. `web_search` calls `DuckDuckGoSearchRun` from `langchain_community`.
+`requirements.txt` pins `langchain`, `langchain-core`, `langchain-community`, `langchain-groq`, `langgraph`, `langchain-openai`, `pydantic`, `ddgs`, `numexpr`, `faker`, `streamlit`, and `python-dotenv`. Repo code imports `langchain_core`, `langchain_community`, `langchain_groq`, `langgraph`, `pydantic`, `numexpr`, `faker`, `streamlit`, and `dotenv`. Nothing in the repo imports `langchain_openai` or `ddgs`. `web_search` calls `DuckDuckGoSearchRun` from `langchain_community`.
 
 ## Limits
 
