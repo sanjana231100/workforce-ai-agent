@@ -29,3 +29,7 @@ build/
 
 # ── Logs 
 *.log
+
+# ── Test and lint caches
+.pytest_cache/
+.ruff_cache/
