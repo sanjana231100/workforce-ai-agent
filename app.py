@@ -1,6 +1,7 @@
 import streamlit as st
 import uuid
 from agent import create_agent, run_agent
+from guardrails.tenancy import default_context
 
 st.set_page_config(
     page_title="Workforce AI Agent",
@@ -61,6 +62,7 @@ def process_question(question: str):
                 st.session_state.agent,
                 question,
                 thread_id=st.session_state.thread_id,
+                context=default_context(),
             )
 
         answer = result["output"]

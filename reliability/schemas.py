@@ -11,7 +11,15 @@ class WebSearchInput(StrictModel):
     query: str = Field(..., min_length=1, max_length=500)
 
 
-class SqlQueryInput(StrictModel):
+class TenantScopedInput(StrictModel):
+    tenant_id: str | None = Field(
+        default=None,
+        max_length=100,
+        description="Optional. Leave unset; data is always limited to the caller's tenant.",
+    )
+
+
+class SqlQueryInput(TenantScopedInput):
     query: str = Field(..., min_length=1, max_length=4000)
 
     @field_validator("query")
@@ -22,7 +30,7 @@ class SqlQueryInput(StrictModel):
         return value
 
 
-class SchemaLookupInput(StrictModel):
+class SchemaLookupInput(TenantScopedInput):
     dummy: str = Field(default="", max_length=200)
 
 

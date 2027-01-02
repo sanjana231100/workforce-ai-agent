@@ -1,7 +1,12 @@
+import ast
+
 from langchain_core.tools import StructuredTool
 from langchain_community.tools import DuckDuckGoSearchRun
 import numexpr
+from pydantic import ValidationError
 
+from guardrails.isolation import get_tenant_schema, run_tenant_query
+from guardrails.tenancy import default_context, tenant_scope
 from reliability.circuit_breaker import web_search_breaker
 from reliability.executor import TransientToolError, execute_tool, record_validation_failure
 from reliability.schemas import (
@@ -10,7 +15,6 @@ from reliability.schemas import (
     SqlQueryInput,
     WebSearchInput,
 )
-from utils.db_utils import run_query, get_schema
 
 
 # ── Tool 1: Web Search ────────────────────────────────────────────────────────
@@ -60,9 +64,20 @@ Examples:
 """
 
 
+class GuardedTool(StructuredTool):
+    """Keeps the raw arguments of a rejected call for the authz check and audit log."""
+
+    def _parse_input(self, tool_input, tool_call_id):
+        try:
+            return super()._parse_input(tool_input, tool_call_id)
+        except ValidationError as exc:
+            exc.raw_args = tool_input if isinstance(tool_input, dict) else {"input": tool_input}
+            raise
+
+
 def _validation_handler(tool_name: str):
     def handle(error) -> str:
-        return record_validation_failure(tool_name, error)
+        return record_validation_failure(tool_name, error, getattr(error, "raw_args", None))
 
     return handle
 
@@ -83,7 +98,7 @@ def _run_sql_query(query: str) -> str:
     if any(word in query.upper() for word in forbidden):
         return "Error: Only SELECT queries are allowed."
 
-    result = run_query(query)
+    result = run_tenant_query(query)
     lowered = result.lower()
     if result.startswith("SQL Error:") and ("locked" in lowered or "busy" in lowered):
         raise TransientToolError(result)
@@ -91,7 +106,22 @@ def _run_sql_query(query: str) -> str:
 
 
 def _run_schema(dummy: str = "") -> str:
-    return get_schema()
+    return get_tenant_schema()
+
+
+_SAFE_NODES = (
+    ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
+    ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.Tuple, ast.List, ast.Load, ast.Name,
+)
+
+
+def _check_expression(expression: str) -> None:
+    """Allow arithmetic only. Attribute access would let eval reach the host process."""
+    for node in ast.walk(ast.parse(expression, mode="eval")):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            continue
+        if not isinstance(node, _SAFE_NODES):
+            raise ValueError("unsupported expression")
 
 
 def _run_calculator(expression: str) -> str:
@@ -103,6 +133,7 @@ def _run_calculator(expression: str) -> str:
     except Exception:
         try:
             # fallback for expressions numexpr doesn't support
+            _check_expression(expression)
             result = eval(expression, {"__builtins__": {}}, {})
             if isinstance(result, float):
                 return str(round(result, 2))
@@ -122,20 +153,24 @@ def web_search(query: str) -> str:
     )
 
 
-def sql_query(query: str) -> str:
+def _scoped(args: dict, tenant_id: str | None) -> dict:
+    return args if tenant_id is None else {**args, "tenant_id": tenant_id}
+
+
+def sql_query(query: str, tenant_id: str | None = None) -> str:
     return execute_tool(
         "sql_query",
-        {"query": query},
+        _scoped({"query": query}, tenant_id),
         SqlQueryInput,
         _run_sql_query,
         fallback="SQL Error: query failed after retries.",
     )
 
 
-def get_db_schema(dummy: str = "") -> str:
+def get_db_schema(dummy: str = "", tenant_id: str | None = None) -> str:
     return execute_tool(
         "get_db_schema",
-        {"dummy": dummy},
+        _scoped({"dummy": dummy}, tenant_id),
         SchemaLookupInput,
         _run_schema,
         fallback="Error reading schema: lookup failed after retries.",
@@ -153,28 +188,28 @@ def calculator(expression: str) -> str:
     )
 
 
-web_search_tool = StructuredTool.from_function(
+web_search_tool = GuardedTool.from_function(
     func=web_search,
     name="web_search",
     description=WEB_SEARCH_DESCRIPTION,
     args_schema=WebSearchInput,
     handle_validation_error=_validation_handler("web_search"),
 )
-sql_query_tool = StructuredTool.from_function(
+sql_query_tool = GuardedTool.from_function(
     func=sql_query,
     name="sql_query",
     description=SQL_QUERY_DESCRIPTION,
     args_schema=SqlQueryInput,
     handle_validation_error=_validation_handler("sql_query"),
 )
-get_db_schema_tool = StructuredTool.from_function(
+get_db_schema_tool = GuardedTool.from_function(
     func=get_db_schema,
     name="get_db_schema",
     description=SCHEMA_DESCRIPTION,
     args_schema=SchemaLookupInput,
     handle_validation_error=_validation_handler("get_db_schema"),
 )
-calculator_tool = StructuredTool.from_function(
+calculator_tool = GuardedTool.from_function(
     func=calculator,
     name="calculator",
     description=CALCULATOR_DESCRIPTION,
@@ -198,7 +233,7 @@ tools = [web_search, sql_query, get_db_schema, calculator]
 
 # ── Quick test ────────────────────────────────────────────────────────────────
 
-if __name__ == "__main__":
+def _self_test():
     print("Testing sql_query tool...")
     print(sql_query.invoke("SELECT COUNT(*) FROM employees"))
     print()
@@ -220,3 +255,8 @@ if __name__ == "__main__":
 
     print("Testing web_search tool...")
     print(web_search.invoke("SAP workforce management software 2024"))
+
+
+if __name__ == "__main__":
+    with tenant_scope(default_context()):
+        _self_test()

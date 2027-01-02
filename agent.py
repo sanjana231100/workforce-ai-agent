@@ -1,13 +1,21 @@
+import json
 import os
+import time
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 from tools import db_only_tools, tools
+from guardrails.audit import record_audit
+from guardrails.injection import USER_INPUT, scan
+from guardrails.tenancy import TenantContext, default_context, load_tenants, tenant_scope
 from reliability.tracing import attach_token_usage, set_recorder, TraceRecorder
 
 load_dotenv()
+
+if os.getenv("WORKFORCE_TENANT_DB", "").strip():
+    load_tenants(os.environ["WORKFORCE_TENANT_DB"].strip())
 
 # Groq shut down llama-3.3-70b-versatile on 2026-08-16.
 # openai/gpt-oss-120b is the replacement that still supports tool calling.
@@ -45,19 +53,39 @@ def create_agent(web_search_enabled: bool = True, model=None):
     return agent
 
 
-def run_agent(agent, question: str, thread_id: str = "default") -> dict:
+def run_agent(agent, question: str, thread_id: str = "default", context: TenantContext | None = None) -> dict:
     """
     Invoke the agent with a question and return the response.
     thread_id groups messages into a conversation — same thread_id = shared memory.
+    context is the caller's tenant, user, and scopes. Without one, the
+    deployment default from the environment is used.
     """
-    config = {"configurable": {"thread_id": thread_id}}
+    context = context or default_context()
+    # Memory is keyed per tenant and user so a reused thread_id cannot cross over.
+    scoped_thread = json.dumps([context.tenant_id, context.user_id, thread_id])
+    config = {"configurable": {"thread_id": scoped_thread}}
     recorder = TraceRecorder()
     set_recorder(recorder)
 
-    result = agent.invoke(
-        {"messages": [HumanMessage(content=question)]},
-        config=config,
-    )
+    started = time.perf_counter()
+    verdict = scan(question, USER_INPUT)
+    if not verdict.allowed:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        record_audit(context, USER_INPUT, {"question": question}, verdict, latency_ms, "blocked_input")
+        return {
+            "output": "This request was blocked because it looks like an attempt to override the system's rules.",
+            "intermediate_steps": [],
+            "all_messages": [],
+            "traces": [],
+            "audit": recorder.audit_snapshot(),
+            "blocked": True,
+        }
+
+    with tenant_scope(context):
+        result = agent.invoke(
+            {"messages": [HumanMessage(content=question)]},
+            config=config,
+        )
 
     final_answer = result["messages"][-1].content
 
@@ -73,6 +101,8 @@ def run_agent(agent, question: str, thread_id: str = "default") -> dict:
         "intermediate_steps": intermediate_steps,
         "all_messages": result["messages"],
         "traces": traces,
+        "audit": recorder.audit_snapshot(),
+        "blocked": False,
     }
 
 
@@ -102,6 +132,9 @@ if __name__ == "__main__":
                     f"latency_ms={step['latency_ms']} retries={step['retry_count']} "
                     f"token_usage={step['token_usage']}"
                 )
+
+        for entry in result["audit"]:
+            print(f"  audit {entry['tenant_id']} {entry['tool']} {entry['decision']} ({entry['reason']})")
 
         print(f"\nFinal Answer: {result['output']}")
         print("-" * 60)
