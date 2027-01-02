@@ -16,29 +16,33 @@ def run_query(sql: str) -> str:
         cursor = conn.cursor()
         cursor.execute(sql)
         rows = cursor.fetchall()
+        description = cursor.description or []
         conn.close()
 
-        if not rows:
-            return "Query returned no results."
-
-        columns = [desc[0] for desc in cursor.description]
-
-        # Single value result (e.g. COUNT, AVG) — return it directly
-        if len(rows) == 1 and len(columns) == 1:
-            val = rows[0][0]
-            if isinstance(val, float):
-                return str(round(val, 2))
-            return str(val)
-
-        result_lines = [
-            " | ".join(f"{col}: {val}" for col, val in zip(columns, row))
-            for row in rows
-        ]
-        return "\n".join(result_lines)
+        columns = [desc[0] for desc in description]
+        return format_rows(columns, rows)
 
     except sqlite3.Error as e:
         # Return error as string so the agent can self-correct on next loop
         return f"SQL Error: {str(e)}"
+
+
+def format_rows(columns, rows) -> str:
+    if not rows:
+        return "Query returned no results."
+
+    # Single value result (e.g. COUNT, AVG) — return it directly
+    if len(rows) == 1 and len(columns) == 1:
+        val = rows[0][0]
+        if isinstance(val, float):
+            return str(round(val, 2))
+        return str(val)
+
+    result_lines = [
+        " | ".join(f"{col}: {val}" for col, val in zip(columns, row))
+        for row in rows
+    ]
+    return "\n".join(result_lines)
 
 
 def get_schema() -> str:

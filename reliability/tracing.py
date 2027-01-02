@@ -96,9 +96,19 @@ class TraceRecorder:
 
     def __init__(self) -> None:
         self.steps: list[dict[str, Any]] = []
+        self.audit: list[dict[str, Any]] = []
 
     def reset(self) -> None:
         self.steps = []
+        self.audit = []
+
+    def record_audit(self, entry: dict[str, Any]) -> dict[str, Any]:
+        cleaned = redact(entry)
+        self.audit.append(cleaned)
+        return cleaned
+
+    def audit_snapshot(self) -> list[dict[str, Any]]:
+        return [dict(entry) for entry in self.audit]
 
     def record(self, step: dict[str, Any]) -> dict[str, Any]:
         cleaned = redact(step)

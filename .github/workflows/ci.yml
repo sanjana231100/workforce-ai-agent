@@ -20,3 +20,5 @@ jobs:
         run: pytest -q
       - name: Eval harness smoke
         run: python -m evals.run_eval --smoke
+      - name: Red-team eval smoke
+        run: python -m evals.red_team --smoke
